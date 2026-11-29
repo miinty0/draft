@@ -39,6 +39,7 @@ data/history/*.json</textarea><br>
 <script>
 let filesGlobal = [];
 let loaded = false;
+let loading = false;
 let treeTruncated = false;
 let sortCol = 'size';    // 'size' or 'path'
 let sortDesc = true;     // true = largest->smallest or Z->A for path
@@ -83,7 +84,8 @@ function globRegex(pattern){
 function renderGroups(){
   const wrap=document.getElementById('groupwrap');
   wrap.replaceChildren();
-  if(!loaded){ wrap.textContent='Load a repository first.'; return; }
+  if(loading){ wrap.textContent='Repository is loading...'; return; }
+  if(!loaded){ wrap.textContent='Load a repository first. If loading failed, check the status above.'; return; }
   const patterns=[...new Set(document.getElementById('patterns').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
   if(!patterns.length) return;
   const table=document.createElement('table');
@@ -196,13 +198,28 @@ document.getElementById('load').addEventListener('click', async () => {
   const prefix = document.getElementById('prefix').value.trim();
   const token = document.getElementById('token').value.trim();
   document.getElementById('status').textContent = '';
+  if(loading) return;
+  loading = true;
+  loaded = false;
+  filesGlobal = [];
+  document.getElementById('load').disabled = true;
+  document.getElementById('group').disabled = true;
+  document.getElementById('tablewrap').replaceChildren();
+  document.getElementById('groupwrap').replaceChildren();
   try{
     filesGlobal = await loadTree(owner, repo, ref, prefix, token);
+    loaded = true;
+    loading = false;
     sortCol = 'size'; sortDesc = true;
     renderTable();
+    renderGroups();
     document.getElementById('status').textContent = `Found ${filesGlobal.length} files. Click headers to sort (arrow = sort direction).`;
   }catch(err){
     document.getElementById('status').textContent = 'Error: ' + err.message;
+  }finally{
+    loading = false;
+    document.getElementById('load').disabled = false;
+    document.getElementById('group').disabled = !loaded;
   }
 });
 </script>
