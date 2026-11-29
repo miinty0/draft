@@ -1,0 +1,15 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>WikiCV Lookup – CORS Test</title><style>body{font:16px system-ui;max-width:660px;margin:32px auto;padding:0 16px}button,input{font:inherit;padding:10px}input{width:90%;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eee;color:#111;padding:12px}button{margin:5px 0}small{color:#777}</style><h1>WikiCV Lookup – CORS Test</h1><p>Chỉ gửi GET đến wikicv.org. Không yêu cầu cookie, không lưu dữ liệu lên máy chủ, không gửi POST.</p><p id="word"></p><label>Book ID (24 ký tự hex)<input id="bid" placeholder="Book ID từ Lookup Context"></label><button id="run">Test CORS</button><pre id="result">Chưa chạy.</pre><button id="copy">Copy kết quả</button><script>
+const by=id=>document.getElementById(id); const params=new URLSearchParams(location.search);
+by('word').textContent='Từ được chọn: '+(params.get('word')||'(trống)');
+by('bid').value=params.get('bookId')||'';
+by('run').onclick=async()=>{
+ const id=by('bid').value.trim();if(!/^[a-f0-9]{24}$/i.test(id)){by('result').textContent='Book ID không hợp lệ';return;}
+ const url='https://wikicv.org/name-list?bookId='+encodeURIComponent(id)+'&id=INDIV';
+ let out=['Origin: '+location.origin,'Endpoint: /name-list (INDIV)'];by('result').textContent=out.join('\n');
+ for(const credentials of ['omit','include']){
+  try{const r=await fetch(url,{mode:'cors',credentials,cache:'no-store',redirect:'error'});out.push(credentials+': HTTP '+r.status);if(r.ok){try{const j=await r.json();out.push('  err='+String(j.err)+'; is_indiv='+String(!!(j.data&&j.data.is_indiv))+'; is_admin='+String(!!(j.data&&j.data.is_admin)));}catch(e){out.push('  Not JSON');}}}catch(e){out.push(credentials+': '+e.name+' — '+e.message);}
+  by('result').textContent=out.join('\n');
+ }
+};
+by('copy').onclick=async()=>{try{await navigator.clipboard.writeText(by('result').textContent);by('copy').textContent='Đã copy';}catch(e){by('copy').textContent='Hãy chọn và sao chép log thủ công';}};
+</script></html>
