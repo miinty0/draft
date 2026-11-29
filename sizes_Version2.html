@@ -26,10 +26,20 @@
     <span class="small">Note: size shown in MiB; API returns bytes.</span>
   </div>
   <div id="status" class="small"></div>
+  <div style="margin-top:12px">
+    <label for="patterns"><strong>Group by pattern</strong> (one pattern per line)</label><br>
+    <textarea id="patterns" rows="4" style="width:min(600px,95%)" placeholder="data/category_*.json&#10;data/history/*.json">data/category_*.json
+data/history/*.json</textarea><br>
+    <button id="group">Calculate groups</button>
+    <span class="small">* matches within one folder; ** matches across folders. Totals count each matched path once.</span>
+  </div>
+  <div id="groupwrap"></div>
   <div id="tablewrap"></div>
 
 <script>
 let filesGlobal = [];
+let loaded = false;
+let treeTruncated = false;
 let sortCol = 'size';    // 'size' or 'path'
 let sortDesc = true;     // true = largest->smallest or Z->A for path
 
@@ -45,6 +55,7 @@ async function loadTree(owner, repo, ref, prefix, token){
   }
   const json = await resp.json();
   if(!json.tree) throw new Error('Unexpected API response (no tree).');
+  treeTruncated = Boolean(json.truncated);
   let blobs = json.tree.filter(x => x.type === 'blob');
   if(prefix){
     const p = prefix.replace(/^\/+|\/+$/g,'') + '/';
@@ -52,6 +63,156 @@ async function loadTree(owner, repo, ref, prefix, token){
   }
   return blobs.map(b => ({path: b.path, size: b.size || 0}));
 }
+
+function globRegex(pattern){
+  let source = '^';
+  for(let i=0;i<pattern.length;i++){
+    const c=pattern[i];
+    if(c==='*'){
+      if(pattern[i+1]==='*'){
+        i++;
+        if(pattern[i+1]==='/'){ i++; source+='(?:.*/)?'; }
+        else source+='.*';
+      }else source+='[^/]*';
+    }else if(c==='?') source+='[^/]';
+    else source+= '.*+?^$()[]{}|\\'.includes(c) ? '\\'+c : c;
+  }
+  return new RegExp(source+'
+  const wrap = document.getElementById('tablewrap');
+  wrap.innerHTML = '';
+  if(filesGlobal.length === 0){ wrap.textContent = 'No files found for that tree/prefix.'; return; }
+
+  // sort
+  filesGlobal.sort((a,b) => {
+    if(sortCol === 'size'){
+      return sortDesc ? b.size - a.size : a.size - b.size;
+    } else {
+      const A = a.path.toLowerCase(), B = b.path.toLowerCase();
+      if(A === B) return 0;
+      return sortDesc ? (B > A ? 1 : -1) : (A > B ? 1 : -1);
+    }
+  });
+
+  // build table
+  const table = document.createElement('table');
+  const thead = document.createElement('thead');
+  const hrow = document.createElement('tr');
+
+  const thPath = document.createElement('th');
+  thPath.innerHTML = 'Path <span id="path-arrow" class="arrow"></span>';
+  thPath.addEventListener('click', () => toggleSort('path'));
+  hrow.appendChild(thPath);
+
+  const thSize = document.createElement('th');
+  thSize.innerHTML = 'Size (MiB) <span id="size-arrow" class="arrow"></span>';
+  thSize.addEventListener('click', () => toggleSort('size'));
+  hrow.appendChild(thSize);
+
+  const thBytes = document.createElement('th');
+  thBytes.textContent = 'Size (bytes)';
+  hrow.appendChild(thBytes);
+
+  thead.appendChild(hrow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  filesGlobal.forEach(f => {
+    const tr = document.createElement('tr');
+    const td1 = document.createElement('td'); td1.textContent = f.path;
+    const td2 = document.createElement('td'); td2.textContent = (f.size/1024/1024).toFixed(3);
+    const td3 = document.createElement('td'); td3.textContent = f.size;
+    if(f.size/1024/1024 > 100) td2.style.color='red';
+    else if(f.size/1024/1024 > 25) td2.style.color='orange';
+    tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+
+  // update arrows
+  document.getElementById('path-arrow').textContent = (sortCol==='path' ? (sortDesc ? '▲' : '▼') : '');
+  document.getElementById('size-arrow').textContent = (sortCol==='size' ? (sortDesc ? '▲' : '▼') : '');
+}
+
+function toggleSort(col){
+  if(sortCol === col) sortDesc = !sortDesc;
+  else { sortCol = col; sortDesc = true; }
+  renderTable();
+}
+
+document.getElementById('load').addEventListener('click', async () => {
+  const owner = document.getElementById('owner').value.trim();
+  const repo = document.getElementById('repo').value.trim();
+  const ref = document.getElementById('ref').value.trim() || 'main';
+  const prefix = document.getElementById('prefix').value.trim();
+  const token = document.getElementById('token').value.trim();
+  document.getElementById('status').textContent = '';
+  loaded = false;
+  filesGlobal = [];
+  document.getElementById('tablewrap').replaceChildren();
+  document.getElementById('groupwrap').replaceChildren();
+  try{
+    filesGlobal = await loadTree(owner, repo, ref, prefix, token);
+    loaded = true;
+    sortCol = 'size'; sortDesc = true;
+    renderTable();
+    renderGroups();
+    document.getElementById('status').textContent = `Found ${filesGlobal.length} files. Click headers to sort (arrow = sort direction).${treeTruncated ? ' WARNING: tree truncated; results incomplete.' : ''}`;
+  }catch(err){
+    document.getElementById('status').textContent = 'Error: ' + err.message;
+  }
+});
+</script>
+</body>
+</html>
+);
+}
+
+function renderGroups(){
+  const wrap=document.getElementById('groupwrap');
+  wrap.replaceChildren();
+  if(!loaded){ wrap.textContent='Load a repository first.'; return; }
+  const patterns=[...new Set(document.getElementById('patterns').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean))];
+  if(!patterns.length) return;
+  const table=document.createElement('table');
+  const header=table.createTHead().insertRow();
+  for(const label of ['Group pattern','Files','Total (MiB)','Total (bytes)']){
+    const th=document.createElement('th'); th.textContent=label; th.style.cursor='default'; header.appendChild(th);
+  }
+  const body=table.createTBody(), unique=new Set();
+  function addRow(label,files,total=false){
+    const bytes=files.reduce((n,f)=>n+f.size,0);
+    const row=body.insertRow();
+    const cell=row.insertCell();
+    if(total){ cell.textContent=label; row.style.fontWeight='bold'; }
+    else{
+      const details=document.createElement('details'), summary=document.createElement('summary');
+      summary.textContent=label; details.appendChild(summary);
+      details.addEventListener('toggle',()=>{
+        if(!details.open || details.childElementCount>1) return;
+        const list=document.createElement('ul');
+        for(const f of files.slice().sort((a,b)=>b.size-a.size)){
+          const li=document.createElement('li'); li.textContent=f.path+' — '+(f.size/1048576).toFixed(3)+' MiB'; list.appendChild(li);
+        }
+        details.appendChild(list);
+      });
+      cell.appendChild(details);
+    }
+    for(const value of [files.length,(bytes/1048576).toFixed(3),bytes]) row.insertCell().textContent=value;
+  }
+  for(const pattern of patterns){
+    const regex=globRegex(pattern);
+    const matches=filesGlobal.filter(f=>regex.test(f.path));
+    matches.forEach(f=>unique.add(f));
+    addRow(pattern,matches);
+  }
+  addRow('Total (unique files)',[...unique],true);
+  if(treeTruncated){
+    const warning=document.createElement('p'); warning.textContent='Warning: GitHub returned a truncated tree; totals are incomplete.'; wrap.appendChild(warning);
+  }
+  wrap.appendChild(table);
+}
+document.getElementById('group').addEventListener('click',renderGroups);
 
 function renderTable(){
   const wrap = document.getElementById('tablewrap');
