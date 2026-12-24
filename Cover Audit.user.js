@@ -3,7 +3,7 @@
 // @namespace    https://github.com/miinty0/draft
 // @updateURL    https://raw.githubusercontent.com/miinty0/draft/main/Cover%20Audit.user.js
 // @downloadURL  https://raw.githubusercontent.com/miinty0/draft/main/Cover%20Audit.user.js
-// @version      2.1.4
+// @version      2.1.5
 // @description  Kiểm tra bìa 
 // @match        https://wikicv.org/user/*/works*
 // @grant        none
@@ -37,7 +37,7 @@ const putPage=(start,books)=>new Promise((resolve,reject)=>{
  for(const b of books)t.objectStore('books').put(b,entry(b.id));
  t.oncomplete=resolve;t.onerror=()=>reject(t.error);
 });
-const empty=()=>({next:0,max:null,complete:false,failedPages:[],phase:'idle',concurrency:3,coverConcurrency:4,minBatch:1,delayMin:500,delayMax:2500,scanMode:'incremental',headMarker:[],incremental:null,worksTotal:null,progress:null,fullPageSuccess:[],fullStartedAt:null,scanPending:false,updated:null});
+const empty=()=>({next:0,max:null,complete:false,failedPages:[],phase:'idle',concurrency:3,coverConcurrency:4,minBatch:1,delayMin:500,delayMax:2500,scanMode:'incremental',headMarker:[],autoHeadMarker:true,incremental:null,worksTotal:null,progress:null,fullPageSuccess:[],fullStartedAt:null,scanPending:false,updated:null});
 let meta={...empty(),...(await get('meta','state')||{})};
 // Independent device-local preferences survive checkpoint/data resets.
 const savedPreferences=await get('meta','preferences');
@@ -46,10 +46,14 @@ meta.delayMin=500;meta.delayMax=2500;
 const saveMeta=()=>{meta.updated=new Date().toISOString();return put('meta','state',meta);};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
-let active=false,pause=false,bookCache=[],resultCache=[];
+let active=false,pause=false,bookCache=[],resultCache=[],markerSaving=false;
+const markerIds=()=>[...new Set((Array.isArray(meta.headMarker)?meta.headMarker:[]).map(String).filter(Boolean))];
+const markerAuto=()=>meta.autoHeadMarker!==false;
+const markerSelection=new Set();let markerPage=0;
+const MARKER_PAGE_SIZE=40;
 const panel=document.createElement('aside');
 panel.id='cover-audit';
-panel.innerHTML='<button id="wa-launcher" type="button" title="Kiểm tra bìa Wiki" aria-label="Mở bảng kiểm tra bìa"><span class="wa-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <path d="M20.8284 20.8284C20.0791 21.5797 19.0611 22.0014 18 22L6 22C3.7909 22 2 20.2091 2 18L2 6C1.9986 4.9389 2.4203 3.9209 3.1716 3.1716L20.8284 20.8284ZM7.9497 3.7071C7.7622 3.5196 7.6569 3.2652 7.6569 3C7.6569 2.4477 8.1046 2 8.6569 2L18 2C20.2091 2 22 3.7909 22 6L22 15.3431C22 15.8954 21.5523 16.3431 21 16.3431C20.7348 16.3431 20.4804 16.2378 20.2929 16.0503Z" fill="#ffffff" fill-opacity="0.4" fill-rule="evenodd" clip-rule="evenodd" stroke="none"/> <path d="M20.1213 20.1213C19.5785 20.6642 18.8285 21 18 21L6 21C4.3431 21 3 19.6569 3 18L3 6C3 5.1716 3.3358 4.4216 3.8787 3.8787M3 18L7.9393 13.0607C8.5251 12.4749 9.4749 12.4749 10.0607 13.0607L12.0801 15.0801C12.6079 15.6079 13.4436 15.6673 14.0408 15.2194L14.7143 14.7143M2 2L22 22" fill="none"/> </svg></span><span id="wa-badge" hidden></span></button><section id="wa-window" hidden><div class="hd"><strong>Kiểm tra bìa Wiki</strong><div class="wa-header-actions"><button id="wa-toggle-utilities" type="button" aria-controls="wa-utilities" aria-expanded="true" title="Thu gọn công cụ" aria-label="Thu gọn công cụ">▾</button><button id="wa-close" type="button" title="Thu gọn" aria-label="Đóng panel">×</button></div></div><div class="body"><div class="wa-live"><span id="wa-live-dot" class="wa-live-dot"></span><strong id="wa-live-state">Idle</strong><span id="wa-live-time">—</span><span id="wa-live-pending">0 request</span></div><div id="wa-utilities"><p id="wa-status" aria-live="polite">Sẵn sàng, chưa quét.</p><p id="wa-count"></p><div id="wa-combined"><div class="wa-progress-head"><b>Tiến độ /works &amp; bìa</b><span id="wa-progress-pct">0%</span></div><div id="wa-combined-track" role="progressbar" aria-label="Tiến độ tải trang và kiểm tra bìa" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="wa-combined-pages"></div><div id="wa-combined-covers"></div></div><div class="wa-combined-labels"><span><i class="wa-legend-page"></i> Trang <b id="wa-pages-count">0 / ?</b></span><span><i class="wa-legend-cover"></i> Bìa <b id="wa-progress-value">0 / ?</b></span></div><div id="wa-pages-note">Chưa quét</div></div><div class="wa-pace"><label>Max bìa/lượt <input id="wa-cover-workers" type="number" min="1" max="12" value="4"></label><label>Trang tối đa/lượt <input id="wa-parallel" type="number" min="1" max="100" value="3"></label></div><div class="wa-mode-setting"><strong class="wa-mode-heading">Chế độ quét</strong><div class="wa-modes" role="group" aria-label="Chế độ quét"><button type="button" class="wa-mode-btn" data-mode="incremental" aria-pressed="true"><span class="wa-mode-name">Quét tiếp</span><small>Chỉ truyện mới</small></button><button type="button" class="wa-mode-btn" data-mode="full" aria-pressed="false"><span class="wa-mode-name">Quét hết</span><small>Toàn bộ /works</small></button></div></div><p id="wa-marker" title="Mốc 30 Wiki ID mới nhất"></p><div class="buttons"><button id="wa-start">Bắt đầu quét</button><button id="wa-pause">Tạm dừng</button><button id="wa-retry-pages">Retry trang lỗi</button><button id="wa-retry">Quét lại ảnh lỗi</button><button id="wa-reset">Xóa dữ liệu quét</button></div></div><label class="wa-filter-row">Lọc <select id="wa-filter"><option value="bad">Thiếu bìa</option><option value="unknown">Chưa xác minh</option><option value="all">Tất cả</option></select></label><div id="wa-list"></div></div></section>';
+panel.innerHTML='<button id="wa-launcher" type="button" title="Kiểm tra bìa Wiki" aria-label="Mở bảng kiểm tra bìa"><span class="wa-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"> <path d="M20.8284 20.8284C20.0791 21.5797 19.0611 22.0014 18 22L6 22C3.7909 22 2 20.2091 2 18L2 6C1.9986 4.9389 2.4203 3.9209 3.1716 3.1716L20.8284 20.8284ZM7.9497 3.7071C7.7622 3.5196 7.6569 3.2652 7.6569 3C7.6569 2.4477 8.1046 2 8.6569 2L18 2C20.2091 2 22 3.7909 22 6L22 15.3431C22 15.8954 21.5523 16.3431 21 16.3431C20.7348 16.3431 20.4804 16.2378 20.2929 16.0503Z" fill="#ffffff" fill-opacity="0.4" fill-rule="evenodd" clip-rule="evenodd" stroke="none"/> <path d="M20.1213 20.1213C19.5785 20.6642 18.8285 21 18 21L6 21C4.3431 21 3 19.6569 3 18L3 6C3 5.1716 3.3358 4.4216 3.8787 3.8787M3 18L7.9393 13.0607C8.5251 12.4749 9.4749 12.4749 10.0607 13.0607L12.0801 15.0801C12.6079 15.6079 13.4436 15.6673 14.0408 15.2194L14.7143 14.7143M2 2L22 22" fill="none"/> </svg></span><span id="wa-badge" hidden></span></button><section id="wa-window" hidden><div class="hd"><strong>Kiểm tra bìa Wiki</strong><div class="wa-header-actions"><button id="wa-toggle-utilities" type="button" aria-controls="wa-utilities" aria-expanded="true" title="Thu gọn công cụ" aria-label="Thu gọn công cụ">▾</button><button id="wa-close" type="button" title="Thu gọn" aria-label="Đóng panel">×</button></div></div><div class="body"><div class="wa-live"><span id="wa-live-dot" class="wa-live-dot"></span><strong id="wa-live-state">Idle</strong><span id="wa-live-time">—</span><span id="wa-live-pending">0 request</span></div><div id="wa-utilities"><p id="wa-status" aria-live="polite">Sẵn sàng, chưa quét.</p><p id="wa-count"></p><div id="wa-combined"><div class="wa-progress-head"><b>Tiến độ /works &amp; bìa</b><span id="wa-progress-pct">0%</span></div><div id="wa-combined-track" role="progressbar" aria-label="Tiến độ tải trang và kiểm tra bìa" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="wa-combined-pages"></div><div id="wa-combined-covers"></div></div><div class="wa-combined-labels"><span><i class="wa-legend-page"></i> Trang <b id="wa-pages-count">0 / ?</b></span><span><i class="wa-legend-cover"></i> Bìa <b id="wa-progress-value">0 / ?</b></span></div><div id="wa-pages-note">Chưa quét</div></div><div class="wa-pace"><label>Max bìa/lượt <input id="wa-cover-workers" type="number" min="1" max="12" value="4"></label><label>Trang tối đa/lượt <input id="wa-parallel" type="number" min="1" max="100" value="3"></label></div><div class="wa-mode-setting"><strong class="wa-mode-heading">Chế độ quét</strong><div class="wa-modes" role="group" aria-label="Chế độ quét"><button type="button" class="wa-mode-btn" data-mode="incremental" aria-pressed="true"><span class="wa-mode-name">Quét tiếp</span><small>Chỉ truyện mới</small></button><button type="button" class="wa-mode-btn" data-mode="full" aria-pressed="false"><span class="wa-mode-name">Quét hết</span><small>Toàn bộ /works</small></button><button type="button" id="wa-marker-toggle" aria-controls="wa-marker-manager" aria-expanded="false">Mốc đang có</button></div></div><p id="wa-marker"></p><section id="wa-marker-manager" hidden><label class="wa-marker-auto"><input type="checkbox" id="wa-marker-auto"> Tự cập nhật 30 mốc mới nhất sau khi quét</label><p class="wa-marker-hint">Quét tiếp dừng khi gặp mốc đầu tiên. Thêm/xóa mốc sẽ chuyển sang mốc tùy chỉnh, được giữ nguyên qua các lần quét.</p><div id="wa-marker-current"></div><strong>Chọn truyện đã kiểm bìa làm mốc</strong><input type="search" id="wa-marker-search" placeholder="Tìm tên truyện hoặc Wiki ID" aria-label="Tìm truyện đã kiểm bìa"><div id="wa-marker-candidates"></div><div class="wa-marker-nav"><button type="button" id="wa-marker-prev">‹ Trước</button><span id="wa-marker-page"></span><button type="button" id="wa-marker-next">Sau ›</button></div><button type="button" id="wa-marker-add">Thêm mốc đã chọn (0)</button><p id="wa-marker-message" role="status"></p></section><div class="buttons"><button id="wa-start">Bắt đầu quét</button><button id="wa-pause">Tạm dừng</button><button id="wa-retry-pages">Retry trang lỗi</button><button id="wa-retry">Quét lại ảnh lỗi</button><button id="wa-reset">Xóa dữ liệu quét</button></div></div><label class="wa-filter-row">Lọc <select id="wa-filter"><option value="bad">Thiếu bìa</option><option value="unknown">Chưa xác minh</option><option value="all">Tất cả</option></select></label><div id="wa-list"></div></div></section>';
 const css=document.createElement('style');
 css.textContent=`
 #cover-audit{position:fixed;left:16px;top:16px;width:54px;height:54px;z-index:2147483000;font:13px/1.5 Arial,sans-serif;color:#254348;pointer-events:none}
@@ -73,7 +77,7 @@ css.textContent=`
 #wa-window #wa-filter{display:inline-block!important;visibility:visible!important;opacity:1!important;position:static!important;pointer-events:auto!important;width:auto!important;height:auto!important;min-height:32px!important;margin:3px 0!important;padding:4px 28px 4px 8px!important;appearance:auto!important;-webkit-appearance:menulist!important;background-color:#fff!important;color:#254348!important;border:1px solid #516D73!important;border-radius:6px!important;float:none!important}
 #cover-audit #wa-window .wa-mode-setting{margin:3px 0 2px!important}
 #cover-audit #wa-window .wa-mode-heading{display:none!important}
-#cover-audit #wa-window .wa-modes{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;gap:3px!important;align-items:stretch!important;width:100%!important}
+#cover-audit #wa-window .wa-modes{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:3px!important;align-items:stretch!important;width:100%!important}
 #cover-audit #wa-window button.wa-mode-btn{display:flex!important;flex-direction:column!important;align-items:center!important;justify-content:center!important;gap:3px!important;position:relative!important;min-height:27px!important;height:auto!important;width:100%!important;margin:0!important;padding:3px 6px!important;border-radius:6px!important;border:2px solid #9aafb1!important;background:#f3f8f8!important;background-image:none!important;color:#516D73!important;box-shadow:none!important;text-align:center!important;text-transform:none!important;font-family:Arial,sans-serif!important;font-size:11px!important;font-weight:700!important;line-height:1.2!important;letter-spacing:normal!important;opacity:1!important;visibility:visible!important;float:none!important;cursor:pointer!important;transition:background-color .15s,border-color .15s,box-shadow .15s!important}
 #cover-audit #wa-window button.wa-mode-btn .wa-mode-name{display:block!important;color:inherit!important;font-size:11px!important;font-weight:700!important;line-height:1.2!important}
 #cover-audit #wa-window button.wa-mode-btn small{display:none!important}
@@ -83,6 +87,21 @@ css.textContent=`
 #cover-audit #wa-window button.wa-mode-btn:focus-visible{outline:3px solid #35e0d4!important;outline-offset:2px!important}
 #cover-audit #wa-window button.wa-mode-btn:disabled{cursor:not-allowed!important;opacity:.7!important}
 #wa-marker{font-size:11px;color:#516D73;margin:3px 0 4px}
+ #cover-audit #wa-window #wa-marker-toggle{width:100%!important;margin:0!important;padding:3px 4px!important;min-height:27px!important;font-size:11px!important;line-height:1.2!important;white-space:normal!important;text-transform:none!important}
+ #cover-audit #wa-window #wa-marker-toggle[aria-expanded="true"]{background:#516D73!important;color:#fff!important}
+ #wa-marker-manager{padding:7px;border:1px solid #9aafb1;border-radius:6px;margin:4px 0 7px;background:#fff;font-size:11px}
+ #wa-marker-manager .wa-marker-hint,#wa-marker-message{color:#516D73;font-size:11px;margin:4px 0!important;overflow-wrap:anywhere}
+ #wa-marker-manager #wa-marker-current,#wa-marker-manager #wa-marker-candidates{max-height:150px;overflow:auto;border:1px solid #d7dddd;border-radius:5px;margin:5px 0}
+ #wa-marker-manager .wa-marker-line{display:flex!important;align-items:center!important;gap:6px;padding:4px 5px;border-bottom:1px solid #edf0f0;overflow-wrap:anywhere}
+ #wa-marker-manager .wa-marker-line span{flex:1;min-width:0}
+ #wa-marker-manager .wa-marker-line small{display:block;color:#516D73}
+ #cover-audit #wa-marker-manager input[type=checkbox]{appearance:auto!important;-webkit-appearance:checkbox!important;display:inline-block!important;position:static!important;opacity:1!important;visibility:visible!important;width:14px!important;height:14px!important;flex:none;margin:0!important;cursor:pointer}
+ #cover-audit #wa-marker-manager #wa-marker-search{display:block!important;width:100%!important;margin:4px 0!important;background:#fff!important}
+ #wa-marker-manager .wa-marker-auto,#wa-marker-manager .wa-marker-nav{display:flex;align-items:center;gap:6px}
+ #wa-marker-manager .wa-marker-nav{justify-content:space-between}
+ #cover-audit #wa-marker-manager button{font-size:11px!important;min-height:25px!important;height:auto!important;padding:3px 6px!important;margin:0!important;white-space:normal!important;text-transform:none!important}
+ #cover-audit #wa-marker-manager [data-remove-marker]{color:#8C1620!important;flex:none}
+ #cover-audit #wa-marker-manager #wa-marker-add{display:block!important;width:100%!important;margin-top:5px!important}
 #wa-combined{margin:4px 0 7px;padding:6px 8px;background:rgba(81,109,115,.06);border:1px solid rgba(81,109,115,.18);border-radius:8px}
 .wa-progress-head,.wa-combined-labels{display:flex;justify-content:space-between;gap:6px;align-items:center;font-size:11px}
 .wa-progress-head{margin-bottom:5px}
@@ -246,15 +265,19 @@ function syncModeButtons(){
  }
 }
 modeButtons.forEach(button=>button.addEventListener('click',async()=>{
- if(active)return;
+ if(active||markerSaving)return;
  meta.scanMode=button.dataset.mode;
  syncModeButtons();
  await saveMeta();render();
 }));
 syncModeButtons();
 const updateButtons=()=>{
- el('start').disabled=active;el('retry').disabled=active;el('retry-pages').disabled=active;el('reset').disabled=active;for(const id of ['cover-workers','parallel'])el(id).disabled=active;
- modeButtons.forEach(x=>x.disabled=active);
+ const locked=active||markerSaving;
+ el('start').disabled=locked;el('retry').disabled=locked;el('retry-pages').disabled=locked;el('reset').disabled=locked;for(const id of ['cover-workers','parallel'])el(id).disabled=locked;
+ modeButtons.forEach(x=>x.disabled=locked);
+ el('marker-auto').disabled=locked;
+ el('marker-add').disabled=locked||!markerSelection.size;
+ panel.querySelectorAll('[data-remove-marker], [data-marker-select]').forEach(x=>x.disabled=locked);
 };
 
 function renderProgress(){
@@ -276,16 +299,17 @@ function renderProgress(){
  el('progress-pct').textContent=Math.round(coverPct)+'% bìa';
  el('combined-track').setAttribute('aria-valuenow',String(Math.round(coverPct)));
  const errors=inc?.failedPages?.length??meta.failedPages.length;
- el('pages-note').textContent=(errors?'Đang retry '+errors+' trang lỗi':'Trang lỗi: 0')+(inc?.hit?' · Đã gặp mốc 30 ID':'');
+ el('pages-note').textContent=(errors?'Đang retry '+errors+' trang lỗi':'Trang lỗi: 0')+(inc?.hit?' · Đã tới điểm dừng':'');
 }
 function render(){
  syncModeButtons();
  const bad=resultCache.filter(x=>x.state==='bad').length,unknown=resultCache.filter(x=>x.state==='unknown').length;
  const badge=el('badge');badge.hidden=bad===0;badge.textContent=bad>99?'99+':String(bad);
  el('count').textContent='Đã kiểm: '+resultCache.length+' · Thiếu bìa: '+bad+' · Chưa rõ: '+unknown+' · Trang lỗi: '+meta.failedPages.length+(meta.max===null?'':' · Tổng trang: '+(meta.max/10+1));
- const marker=Array.isArray(meta.headMarker)?meta.headMarker:[];
- const inc=meta.incremental;
- el('marker').textContent='Mốc 30 ID: '+marker.length+'/30'+(inc?.status==='active'?' · Quét tiếp đang dở (trang '+(inc.next/10+1)+')':'')+(meta.scanMode==='incremental'&&!marker.length?' · Chưa có mốc, cần Quét hết một lần':'');
+ const marker=markerIds(),inc=meta.incremental;
+ el('marker').textContent=(markerAuto()?'Mốc tự động: '+marker.length+'/30':'Mốc tùy chỉnh: '+marker.length+' ID')+(inc?.status==='active'?' · Quét tiếp đang dở (trang '+(inc.next/10+1)+')':'')+(meta.scanMode==='incremental'&&!marker.length?' · Chưa có mốc, hãy chọn truyện hoặc bật tự động và Quét hết':'');
+ el('marker-toggle').textContent='Mốc đang có ('+marker.length+')';
+ if(!el('marker-manager').hidden)renderMarkerManager();
  el('start').textContent=(meta.scanPending||meta.fullInProgress||meta.incremental?.status==='active'||meta.incremental?.status==='crawled')?'Tiếp tục quét':meta.scanMode==='full'?'Quét hết bìa':'Quét tiếp bìa';
  renderProgress();
  const filter=el('filter').value;
@@ -308,6 +332,70 @@ function render(){
 }
 async function refresh(){[bookCache,resultCache]=await Promise.all([getScoped('books'),getScoped('results')]);render();}
 el('filter').onchange=render;
+ function renderMarkerManager(){
+  const ids=markerIds(),existing=new Set(ids);
+  const known=new Map([...bookCache,...resultCache].map(b=>[String(b.id),b]));
+  const checked=new Map(resultCache.filter(b=>b.id).map(b=>[String(b.id),b]));
+  for(const id of markerSelection)if(existing.has(id)||!checked.has(id))markerSelection.delete(id);
+  const label=id=>'<span>'+esc(known.get(id)?.name||id)+'<small>Wiki ID: '+esc(id)+'</small></span>';
+  el('marker-auto').checked=markerAuto();
+  el('marker-current').innerHTML=ids.map(id=>'<div class="wa-marker-line">'+label(id)+'<button type="button" data-remove-marker="'+esc(id)+'" aria-label="Xóa mốc '+esc(known.get(id)?.name||id)+'">Xóa</button></div>').join('')||'<div class="wa-marker-line">Chưa có mốc.</div>';
+  const query=el('marker-search').value.trim().toLocaleLowerCase('vi');
+  const candidates=[...checked].filter(([id,b])=>!existing.has(id)&&(!query||(String(b.name||'')+' '+id).toLocaleLowerCase('vi').includes(query))).sort((a,b)=>String(b[1].checked||'').localeCompare(String(a[1].checked||''))||String(a[1].name||'').localeCompare(String(b[1].name||''),'vi'));
+  const pages=Math.max(1,Math.ceil(candidates.length/MARKER_PAGE_SIZE));
+  markerPage=Math.max(0,Math.min(markerPage,pages-1));
+  el('marker-candidates').innerHTML=candidates.slice(markerPage*MARKER_PAGE_SIZE,(markerPage+1)*MARKER_PAGE_SIZE).map(([id])=>'<label class="wa-marker-line"><input type="checkbox" data-marker-select="'+esc(id)+'"'+(markerSelection.has(id)?' checked':'')+'>'+label(id)+'</label>').join('')||'<div class="wa-marker-line">Không có truyện phù hợp.</div>';
+  el('marker-page').textContent=(markerPage+1)+'/'+pages+' · '+candidates.length+' truyện';
+  el('marker-prev').disabled=markerPage===0;
+  el('marker-next').disabled=markerPage>=pages-1;
+  el('marker-add').textContent='Thêm mốc đã chọn ('+markerSelection.size+')';
+  updateButtons();
+ }
+ async function changeMarkers(ids,automatic){
+  if(active||markerSaving)return false;
+  const next=[...new Set(ids.map(String).filter(Boolean))],old=markerIds();
+  const changed=next.length!==old.length||next.some((id,i)=>id!==old[i]);
+  if(changed&&meta.incremental&&!confirm('Đổi mốc sẽ bắt đầu lại lượt Quét tiếp đang dở từ trang đầu. Kết quả kiểm bìa đã lưu vẫn được giữ. Tiếp tục?'))return false;
+  const previous={headMarker:meta.headMarker,autoHeadMarker:meta.autoHeadMarker,incremental:meta.incremental,scanPending:meta.scanPending};
+  markerSaving=true;updateButtons();
+  try{
+   meta.headMarker=next;meta.autoHeadMarker=automatic;
+   if(changed&&meta.incremental){meta.incremental=null;if(!meta.fullInProgress)meta.scanPending=false;}
+   await saveMeta();
+   el('marker-message').textContent='Đã lưu '+next.length+' mốc '+(automatic?'tự động.':'tùy chỉnh.');
+   return true;
+  }catch(error){
+   Object.assign(meta,previous);
+   el('marker-message').textContent='Không lưu được mốc: '+error.message;
+   return false;
+  }finally{markerSaving=false;render();}
+ }
+ el('marker-toggle').onclick=()=>{
+  const manager=el('marker-manager');manager.hidden=!manager.hidden;
+  el('marker-toggle').setAttribute('aria-expanded',String(!manager.hidden));
+  if(!manager.hidden)renderMarkerManager();
+  requestAnimationFrame(placePanel);
+ };
+ el('marker-current').onclick=async e=>{
+  const button=e.target.closest('[data-remove-marker]');if(!button||active||markerSaving)return;
+  await changeMarkers(markerIds().filter(id=>id!==button.dataset.removeMarker),false);
+ };
+ el('marker-auto').onchange=async e=>{
+  await changeMarkers(markerIds(),e.target.checked);
+  el('marker-auto').checked=markerAuto();
+ };
+ el('marker-candidates').onchange=e=>{
+  const input=e.target.closest('[data-marker-select]');if(!input||active||markerSaving)return;
+  if(input.checked)markerSelection.add(input.dataset.markerSelect);else markerSelection.delete(input.dataset.markerSelect);
+  el('marker-add').textContent='Thêm mốc đã chọn ('+markerSelection.size+')';updateButtons();
+ };
+ el('marker-search').oninput=()=>{markerPage=0;renderMarkerManager();};
+ el('marker-prev').onclick=()=>{markerPage--;renderMarkerManager();};
+ el('marker-next').onclick=()=>{markerPage++;renderMarkerManager();};
+ el('marker-add').onclick=async()=>{
+  if(active||markerSaving||!markerSelection.size)return;
+  if(await changeMarkers([...markerIds(),...markerSelection],false)){markerSelection.clear();renderMarkerManager();}
+ };
 function loadPacing(){
  el('cover-workers').value=meta.coverConcurrency||4;
  el('parallel').value=meta.concurrency||3;
@@ -542,8 +630,8 @@ async function captureHeadMarker(){
  return [...new Set(ids)].slice(0,30);
 }
 async function crawlIncremental(){
- const boundary=new Set(meta.headMarker||[]);
- if(!boundary.size)throw Error('Chưa có mốc 30 Wiki ID. Chọn Quét hết một lần để thiết lập mốc trước.');
+ const boundary=new Set(markerIds());
+ if(!boundary.size)throw Error('Chưa có mốc Wiki ID. Chọn truyện đã kiểm bìa làm mốc hoặc bật tự động và Quét hết.');
  let inc=meta.incremental;
  if(!inc||inc.status!=='active'){
   inc={status:'active',runId:Date.now().toString(36),next:0,commitNext:0,max:null,hit:false,stopAt:null,candidateStopAt:null,failedPages:[],newCount:0,boundary:[...boundary]};
@@ -684,7 +772,8 @@ async function scanCovers(onlyFailed=false,forceAll=false){
  await saveMeta();await refresh();
 }
 async function run(retry=false){
- if(active)return;
+ if(active||markerSaving)return;
+ if(!retry&&selectedMode()==='incremental'&&!markerIds().length){status('Chưa có mốc. Chọn truyện đã kiểm bìa làm mốc hoặc bật tự động và Quét hết.');return;}
  active=true;pause=false;if(!retry)meta.scanPending=true;beginActivity();updateButtons();
  meta.progress={phase:retry?'retry':'collect',done:0,total:0,pendingNew:0};await saveMeta();renderProgress();
  try{
@@ -699,11 +788,10 @@ async function run(retry=false){
    if(ready&&!pause){
     await scanCovers(false);
     if(!pause){
-     const newMarker=await captureHeadMarker();
-     meta.headMarker=newMarker;
+     if(markerAuto())meta.headMarker=await captureHeadMarker();
      meta.incremental=null;meta.scanPending=false;
      await saveMeta();
-     status('Quét tiếp hoàn tất. Đã lưu mốc '+newMarker.length+' ID mới nhất.');
+     status('Quét tiếp hoàn tất. '+(markerAuto()?'Đã lưu '+markerIds().length+' mốc mới nhất.':'Giữ nguyên '+markerIds().length+' mốc tùy chỉnh.'));
     }
    }
   }else{
@@ -719,11 +807,10 @@ async function run(retry=false){
    if(!pause&&meta.complete){
     await scanCovers(false,true);
     if(!pause){
-     const newMarker=await captureHeadMarker();
-     meta.headMarker=newMarker;
+     if(markerAuto())meta.headMarker=await captureHeadMarker();
      meta.fullInProgress=false;meta.fullStartedAt=null;meta.scanPending=false;
      await saveMeta();
-     status('Quét hết hoàn tất. Đã lưu mốc '+newMarker.length+' Wiki ID.');
+     status('Quét hết hoàn tất. '+(markerAuto()?'Đã lưu '+markerIds().length+' mốc Wiki ID.':'Giữ nguyên '+markerIds().length+' mốc tùy chỉnh.'));
     }
    }
   }
@@ -734,7 +821,7 @@ async function run(retry=false){
 el('start').onclick=()=>run(false);
 el('retry').onclick=()=>run(true);
 el('retry-pages').onclick=async()=>{
- if(active)return;
+ if(active||markerSaving)return;
  active=true;pause=false;beginActivity();updateButtons();
  try{
   if(meta.incremental?.failedPages?.length){
@@ -744,9 +831,9 @@ el('retry-pages').onclick=async()=>{
    if(ready&&!pause){
     await scanCovers(false);
     if(!pause){
-     const newMarker=await captureHeadMarker();
-     meta.headMarker=newMarker;meta.incremental=null;meta.scanPending=false;
-     await saveMeta();status('Retry xong trang lỗi và tự kiểm bìa. Mốc 30 ID đã cập nhật.');
+     if(markerAuto())meta.headMarker=await captureHeadMarker();
+     meta.incremental=null;meta.scanPending=false;
+     await saveMeta();status('Retry xong trang lỗi và tự kiểm bìa. '+(markerAuto()?'Mốc tự động đã cập nhật.':'Giữ nguyên mốc tùy chỉnh.'));
     }
    }
   }else if(meta.failedPages.length){
@@ -759,8 +846,8 @@ el('retry-pages').onclick=async()=>{
    if(!pause&&meta.complete){
     await scanCovers(false,meta.fullInProgress===true);
     if(!pause&&meta.fullInProgress){
-     const newMarker=await captureHeadMarker();
-     meta.headMarker=newMarker;meta.fullInProgress=false;meta.fullStartedAt=null;meta.scanPending=false;
+     if(markerAuto())meta.headMarker=await captureHeadMarker();
+     meta.fullInProgress=false;meta.fullStartedAt=null;meta.scanPending=false;
      await saveMeta();
     }
     if(!pause)status('Retry trang lỗi xong và tự động kiểm bìa hoàn tất.');
@@ -776,12 +863,13 @@ el('retry-pages').onclick=async()=>{
 };
 el('pause').onclick=()=>{if(!active)return;pause=true;meta.scanPending=true;status('Đang tạm dừng sau nhóm request hiện tại…');el('start').textContent='Tiếp tục quét';saveMeta().catch(console.error);updateLive();};
 el('reset').onclick=async()=>{
+ if(active||markerSaving)return;
  if(!confirm('Xóa toàn bộ checkpoint và kết quả của tài khoản '+user+'?'))return;
  for(const store of ['books','results','pages']){
   await operation(store,'readwrite',(s)=>{const cur=s.openCursor(IDBKeyRange.bound(scope+':',scope+':\uffff'));cur.onsuccess=()=>{const c=cur.result;if(c){c.delete();c.continue();}};});
  }
  const currentUi=meta.ui,currentMax=meta.concurrency,currentWorkers=meta.coverConcurrency;
- meta=empty();meta.ui=currentUi;meta.concurrency=currentMax;meta.coverConcurrency=currentWorkers;
+ meta=empty();meta.ui=currentUi;meta.concurrency=currentMax;meta.coverConcurrency=currentWorkers;markerSelection.clear();markerPage=0;el('marker-message').textContent='';
  loadPacing();await Promise.all([saveMeta(),put('meta','preferences',{maxPages:currentMax})]);status('Đã xóa dữ liệu, có thể quét mới.');await refresh();
 };
 
