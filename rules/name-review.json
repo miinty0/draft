@@ -47,7 +47,13 @@
     "words": [
       "GB",
       "HP"
-    ]
+    ],
+    "beforeWords": [
+      "gia",
+      "thị",
+      "phủ"
+    ],
+    "beforeCharacters": []
   },
   "quotes": [
     [
@@ -69,5 +75,25 @@
       "\""
     ]
   ],
-  "pairs": []
+  "pairs": [],
+  "regexRules": [
+    {
+      "name": "Chữ lồng chữ (Raw)",
+      "source": "raw",
+      "pattern": "(?:\\p{Script=Han}[（(]\\p{Script=Han}+[）)]){2,}",
+      "flags": "gu",
+      "action": "interleaveTranslate"
+    },
+    {
+      "name": "Viết hoa tên hai bên dấu ·",
+      "source": "both",
+      "pattern": "([\\p{L}\\p{M}]+)[ \\t]*·[ \\t]*([^·\\r\\n]+?)[ \\t]*·[ \\t]*([\\p{L}\\p{M}]+)",
+      "flags": "gu",
+      "groups": [
+        1,
+        3
+      ],
+      "action": "capitalizeGroups"
+    }
+  ]
 }
