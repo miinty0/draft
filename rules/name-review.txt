@@ -1,3 +1,4 @@
 # Mỗi dòng: cụm gốc=cụm thay thế
 # Dòng trống hoặc dòng bắt đầu bằng # sẽ được bỏ qua.
 liền trường=liên trưởng
+nhớ=ký
