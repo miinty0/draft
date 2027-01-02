@@ -4,3 +4,4 @@ liền trường=liên trưởng
 nhớ=ký
 bác chủ=blogger
 gia trưởng sẽ=họp phụ huynh
+năm thượng=niên thượng
